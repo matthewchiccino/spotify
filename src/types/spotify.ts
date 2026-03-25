@@ -1,0 +1,41 @@
+/** Spotify Web API shapes we use in this app (subset of full responses). */
+
+export type SpotifyImage = {
+  url: string;
+  height: number | null;
+  width: number | null;
+};
+
+export type SpotifyUser = {
+  id: string;
+  display_name: string | null;
+  email?: string;
+  images?: SpotifyImage[];
+};
+
+export type SpotifyArtist = {
+  id: string;
+  name: string;
+  images?: SpotifyImage[];
+  genres?: string[];
+  popularity: number;
+};
+
+export type SpotifyTopArtistsResponse = {
+  items: SpotifyArtist[];
+};
+
+export type SpotifyTrack = {
+  id: string;
+  name: string;
+  popularity: number;
+  artists: { name: string }[];
+  album: {
+    name: string;
+    images?: SpotifyImage[];
+  };
+};
+
+export type SpotifyTopTracksResponse = {
+  items: SpotifyTrack[];
+};
