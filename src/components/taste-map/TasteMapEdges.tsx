@@ -20,7 +20,10 @@ export function TasteMapEdges({ nodes, pairs }: Props) {
         const nb = byId.get(b);
         if (!na || !nb) return null;
 
-        const sameCluster = na.cluster === nb.cluster;
+        const sameCluster =
+          na.clusterId && nb.clusterId
+            ? na.clusterId === nb.clusterId
+            : na.cluster === nb.cluster;
         const color = sameCluster
           ? CLUSTER_HEX_DIM[na.cluster % CLUSTER_HEX_DIM.length]!
           : "#404040";

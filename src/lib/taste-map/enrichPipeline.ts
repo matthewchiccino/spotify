@@ -121,11 +121,17 @@ function normalizeOne(
   const broadBucket = broadBucketFromTags(sortedTags);
   const clusterKey = clusterKeyFor(broadBucket, sortedTags, primaryTag, seed.id);
 
+  const genres = seed.genres ?? [];
+  const popularity =
+    typeof seed.popularity === "number" && Number.isFinite(seed.popularity) ? seed.popularity : null;
+
   return {
     id: seed.id,
     name: seed.name,
     spotifyUrl,
     imageUrl,
+    genres,
+    popularity,
     tags: sortedTags,
     primaryTag,
     broadBucket,

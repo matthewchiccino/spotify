@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { runArtistEnrichmentPipeline } from "@/lib/taste-map/enrichPipeline";
+import { computeSimilarityAndClusters } from "@/lib/taste-map/similarity";
 import { fetchArtistTags } from "@/lib/lastfm/client";
 import { spotifyGet } from "@/lib/spotify/server";
 import type { SpotifyTopArtistsResponse } from "@/types/spotify";
@@ -23,5 +24,7 @@ export async function GET(request: Request) {
     fetchArtistTags,
   );
 
-  return NextResponse.json({ artists, summary });
+  const similarity = computeSimilarityAndClusters(artists);
+
+  return NextResponse.json({ artists, summary, similarity });
 }

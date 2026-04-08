@@ -4,20 +4,30 @@ import { Canvas } from "@react-three/fiber";
 import Image from "next/image";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { buildMockEdges, buildTasteMapNodes } from "@/lib/taste-map/mockLayout";
-import type { SpotifyArtist } from "@/types/spotify";
-import { CLUSTER_HEX } from "./clusterColors";
+import { CLUSTER_HEX, clusterPaletteIndex } from "@/lib/taste-map/clusterColors";
+import { buildLayoutFromSimilarity } from "@/lib/taste-map/layoutFromSimilarity";
+import type {
+  NormalizedTasteArtist,
+  SimilarityOutput,
+  TasteMapEnrichmentSummary,
+} from "@/lib/taste-map/types";
 import { TasteMapScene } from "./TasteMapScene";
 
-function useTopArtists() {
-  const [artists, setArtists] = useState<SpotifyArtist[] | null>(null);
+type TasteMapApiOk = {
+  artists: NormalizedTasteArtist[];
+  summary: TasteMapEnrichmentSummary;
+  similarity: SimilarityOutput;
+};
+
+function useTasteMapData() {
+  const [payload, setPayload] = useState<TasteMapApiOk | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     async function load() {
       try {
-        const res = await fetch("/api/top-artists?limit=50&time_range=medium_term", {
+        const res = await fetch("/api/taste-map-artists?limit=50&time_range=medium_term", {
           credentials: "include",
         });
         if (!res.ok) {
@@ -29,14 +39,14 @@ function useTopArtists() {
           if (!cancelled) setError(msg);
           return;
         }
-        const data = (await res.json()) as { items: SpotifyArtist[] };
+        const data = (await res.json()) as TasteMapApiOk;
         if (!cancelled) {
-          setArtists(data.items ?? []);
+          setPayload(data);
           setError(null);
         }
       } catch (e) {
         if (!cancelled) {
-          setError(e instanceof Error ? e.message : "Failed to load artists");
+          setError(e instanceof Error ? e.message : "Failed to load taste map");
         }
       }
     }
@@ -46,30 +56,33 @@ function useTopArtists() {
     };
   }, []);
 
-  return { artists, error };
+  return { payload, error };
 }
 
 export function TasteMapExplorer() {
-  const { artists, error } = useTopArtists();
+  const { payload, error } = useTasteMapData();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
-  const nodes = useMemo(
-    () => (artists && artists.length > 0 ? buildTasteMapNodes(artists) : []),
-    [artists],
-  );
-  const edges = useMemo(() => buildMockEdges(nodes), [nodes]);
+  const { nodes, edges, clusters } = useMemo(() => {
+    if (!payload?.artists?.length) {
+      return { nodes: [], edges: [], clusters: [] as SimilarityOutput["clusters"] };
+    }
+    const { nodes: n, edges: e } = buildLayoutFromSimilarity(
+      payload.artists,
+      payload.similarity,
+    );
+    return { nodes: n, edges: e, clusters: payload.similarity.clusters };
+  }, [payload]);
 
   const selectedNode = useMemo(
-    () => nodes.find((n) => n.id === selectedId) ?? null,
+    () => nodes.find((node) => node.id === selectedId) ?? null,
     [nodes, selectedId],
   );
 
   const onHover = useCallback((id: string | null) => {
     setHoveredId(id);
   }, []);
-
-  /* ---- Error / loading states ---- */
 
   if (error) {
     return (
@@ -88,7 +101,7 @@ export function TasteMapExplorer() {
     );
   }
 
-  if (!artists) {
+  if (!payload) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#1e1e1e]">
         <div className="flex flex-col items-center gap-3">
@@ -99,7 +112,7 @@ export function TasteMapExplorer() {
     );
   }
 
-  if (artists.length === 0) {
+  if (payload.artists.length === 0) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[#1e1e1e] text-zinc-400">
         <p className="text-sm">No top artists yet. Listen more on Spotify, then try again.</p>
@@ -110,18 +123,15 @@ export function TasteMapExplorer() {
     );
   }
 
-  /* ---- Main 3D view ---- */
-
   return (
     <div className="fixed inset-0 bg-[#1e1e1e]">
-      {/* ---- Top bar ---- */}
       <header className="pointer-events-none absolute left-0 right-0 top-0 z-10 flex items-start justify-between gap-3 px-5 py-4">
         <div className="pointer-events-auto rounded-xl border border-white/[0.06] bg-white/[0.03] px-4 py-3 backdrop-blur-lg">
           <h1 className="text-[13px] font-semibold tracking-tight text-white/90">
             Taste Map
           </h1>
           <p className="mt-0.5 text-[11px] leading-relaxed text-zinc-500">
-            Drag to orbit · scroll to zoom · click a node
+            Clusters from Last.fm tags · lines = similar artists
           </p>
         </div>
         <nav className="pointer-events-auto flex items-center gap-2">
@@ -146,7 +156,6 @@ export function TasteMapExplorer() {
         </nav>
       </header>
 
-      {/* ---- 3D canvas ---- */}
       <Canvas
         className="h-full w-full"
         shadows
@@ -164,9 +173,8 @@ export function TasteMapExplorer() {
         />
       </Canvas>
 
-      {/* ---- Artist detail card ---- */}
       {selectedNode && (
-        <aside className="absolute bottom-5 right-5 z-10 w-72 rounded-2xl border border-white/[0.08] bg-black/60 p-5 shadow-2xl backdrop-blur-2xl">
+        <aside className="absolute bottom-5 right-5 z-10 w-72 max-h-[min(70vh,520px)] overflow-y-auto rounded-2xl border border-white/[0.08] bg-black/60 p-5 shadow-2xl backdrop-blur-2xl">
           <div className="flex gap-3.5">
             {selectedNode.image ? (
               <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-zinc-800/80">
@@ -183,7 +191,8 @@ export function TasteMapExplorer() {
               <div
                 className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl text-lg font-bold"
                 style={{
-                  backgroundColor: CLUSTER_HEX[selectedNode.cluster % CLUSTER_HEX.length],
+                  backgroundColor:
+                    CLUSTER_HEX[clusterPaletteIndex(selectedNode.clusterId ?? "")],
                   color: "#0f172a",
                 }}
               >
@@ -201,7 +210,7 @@ export function TasteMapExplorer() {
                     style={{
                       width: `${selectedNode.weight}%`,
                       backgroundColor:
-                        CLUSTER_HEX[selectedNode.cluster % CLUSTER_HEX.length],
+                        CLUSTER_HEX[clusterPaletteIndex(selectedNode.clusterId ?? "")],
                     }}
                   />
                 </div>
@@ -209,8 +218,11 @@ export function TasteMapExplorer() {
                   {selectedNode.weight}
                 </span>
               </div>
-              <p className="mt-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-600">
-                Cluster {selectedNode.cluster + 1}
+              <p
+                className="mt-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500"
+                title={selectedNode.clusterLabel}
+              >
+                {selectedNode.clusterLabel ?? "Cluster"}
               </p>
             </div>
           </div>
@@ -226,7 +238,27 @@ export function TasteMapExplorer() {
               ))}
             </div>
           ) : (
-            <p className="mt-3 text-[10px] text-zinc-600">No genres listed</p>
+            <p className="mt-3 text-[10px] text-zinc-600">No Spotify genres listed</p>
+          )}
+          {selectedNode.nearestNeighbors && selectedNode.nearestNeighbors.length > 0 && (
+            <div className="mt-4 border-t border-white/[0.06] pt-3">
+              <p className="text-[10px] font-medium uppercase tracking-wider text-zinc-600">
+                Similar artists
+              </p>
+              <ul className="mt-2 space-y-1.5">
+                {selectedNode.nearestNeighbors.map((n) => (
+                  <li
+                    key={n.artistId}
+                    className="flex items-center justify-between gap-2 text-[11px] text-zinc-400"
+                  >
+                    <span className="min-w-0 truncate text-zinc-300">{n.artistName}</span>
+                    <span className="shrink-0 tabular-nums text-zinc-500">
+                      {Math.round(n.similarity * 100)}%
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
           <button
             type="button"
@@ -238,19 +270,27 @@ export function TasteMapExplorer() {
         </aside>
       )}
 
-      {/* ---- Bottom legend ---- */}
-      <div className="pointer-events-none absolute bottom-5 left-5 z-10 flex items-center gap-3 rounded-lg border border-white/[0.06] bg-white/[0.03] px-3 py-2 backdrop-blur-lg">
-        {CLUSTER_HEX.map((c, i) => (
-          <div key={c} className="flex items-center gap-1.5">
-            <span
-              className="inline-block h-2 w-2 rounded-full"
-              style={{ backgroundColor: c }}
-            />
-            <span className="text-[10px] text-zinc-500">
-              {i + 1}
-            </span>
-          </div>
-        ))}
+      <div className="pointer-events-none absolute bottom-5 left-5 z-10 max-w-[min(92vw,360px)] rounded-lg border border-white/[0.06] bg-white/[0.03] px-3 py-2 backdrop-blur-lg">
+        <p className="mb-1.5 text-[9px] font-medium uppercase tracking-wider text-zinc-600">
+          Clusters
+        </p>
+        <div className="flex flex-wrap gap-x-3 gap-y-1.5">
+          {clusters.map((c) => {
+            const pi = clusterPaletteIndex(c.id);
+            const hex = CLUSTER_HEX[pi]!;
+            return (
+              <div key={c.id} className="flex max-w-[140px] items-center gap-1.5">
+                <span
+                  className="inline-block h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: hex }}
+                />
+                <span className="truncate text-[10px] text-zinc-500" title={c.label}>
+                  {c.label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
