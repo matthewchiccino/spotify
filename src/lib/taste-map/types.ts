@@ -21,30 +21,31 @@ export type TasteMapEdge = {
   weight: number;
 };
 
+export type ArtistTag = {
+  name: string;
+  count: number;
+};
+
 /**
- * One row after parsing top artists, merging GET /artists/{id}, and bucketing.
- * Safe for visualization and clustering (no ML on audio).
+ * One row after parsing top artists and enriching with Last.fm tags.
+ * Tags carry weights useful for computing artist similarity later.
  */
 export type NormalizedTasteArtist = {
   id: string;
   name: string;
   spotifyUrl: string | null;
   imageUrl: string | null;
-  genres: string[];
-  followers: number | null;
-  popularity: number | null;
-  primaryGenre: string | null;
+  /** Weighted tags from Last.fm (sorted by count descending). */
+  tags: ArtistTag[];
+  primaryTag: string | null;
   broadBucket: string;
-  /** Genre bucket + primary genre, or `fallback::0`…`fallback::3` when genres are missing (use for alternate UI styling). */
   clusterKey: string;
-  weight: number;
-  completenessScore: number;
 };
 
 export type TasteMapEnrichmentSummary = {
   totalArtists: number;
   enrichedArtists: number;
-  artistsWithGenres: number;
+  artistsWithTags: number;
   artistsUsingFallbackCluster: number;
   bucketCounts: Record<string, number>;
 };

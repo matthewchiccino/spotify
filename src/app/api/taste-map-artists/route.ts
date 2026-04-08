@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { runArtistEnrichmentPipeline } from "@/lib/taste-map/enrichPipeline";
+import { fetchArtistTags } from "@/lib/lastfm/client";
 import { spotifyGet } from "@/lib/spotify/server";
-import type { SpotifyArtistFull, SpotifyTopArtistsResponse } from "@/types/spotify";
+import type { SpotifyTopArtistsResponse } from "@/types/spotify";
 
 /**
- * Top artists (seed) + per-id GET /artists/{id} enrichment → normalized cluster rows + summary.
+ * Top artists (Spotify seeds) + Last.fm tag enrichment → normalized cluster rows + summary.
  */
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -17,11 +18,10 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: topResult.body }, { status: topResult.status });
   }
 
-  const { artists, summary } = await runArtistEnrichmentPipeline(topResult.data, async (id) => {
-    const path = `/artists/${encodeURIComponent(id)}`;
-    const one = await spotifyGet<SpotifyArtistFull>(path);
-    return one.ok ? one.data : null;
-  });
+  const { artists, summary } = await runArtistEnrichmentPipeline(
+    topResult.data,
+    fetchArtistTags,
+  );
 
   return NextResponse.json({ artists, summary });
 }

@@ -3,14 +3,13 @@
  * Types and mock layout live in `types.ts` and `mockLayout.ts`.
  */
 export type {
+  ArtistTag,
   NormalizedTasteArtist,
   TasteMapEdge,
   TasteMapEnrichmentSummary,
   TasteMapNode,
 } from "./types";
 export {
-  followersToWeightScore,
-  parseArtistFull,
   parseTopArtistsResponse,
   runArtistEnrichmentPipeline,
 } from "./enrichPipeline";

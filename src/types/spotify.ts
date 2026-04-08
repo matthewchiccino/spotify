@@ -24,18 +24,6 @@ export type SpotifyArtist = {
   popularity?: number;
 };
 
-/** Full artist object from GET /v1/artists/{id}. */
-export type SpotifyArtistFull = {
-  id: string;
-  name: string;
-  href?: string;
-  external_urls?: { spotify?: string };
-  images?: SpotifyImage[];
-  genres?: string[];
-  popularity?: number;
-  followers?: { total?: number };
-};
-
 export type SpotifyTopArtistsResponse = {
   items: SpotifyArtist[];
 };

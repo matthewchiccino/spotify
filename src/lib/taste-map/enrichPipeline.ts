@@ -1,48 +1,39 @@
 /**
- * Spotify taste-map pipeline: treat /me/top/artists as seeds, enrich with GET /artists/{id},
- * then normalize into cluster-friendly rows (keyword buckets only — no ML).
+ * Taste-map pipeline: seeds from Spotify /me/top/artists, enriched with
+ * Last.fm tags for genre bucketing and future similarity computation.
  */
 
-import type { SpotifyArtist, SpotifyArtistFull } from "@/types/spotify";
+import type { SpotifyArtist } from "@/types/spotify";
+import type { LastFmTag } from "@/lib/lastfm/client";
 import { stableHash } from "./mockLayout";
-import type { NormalizedTasteArtist, TasteMapEnrichmentSummary } from "./types";
+import type { ArtistTag, NormalizedTasteArtist, TasteMapEnrichmentSummary } from "./types";
 
-/** Ordered rules: first match wins. Keywords are checked as substrings on lowercased genres. */
+/** Ordered rules: first match wins. Keywords are checked as substrings on lowercased tag names. */
 const BROAD_BUCKET_RULES: { keywords: string[]; bucket: string }[] = [
-  { keywords: ["hip hop", "rap", "trap"], bucket: "hip-hop" },
-  { keywords: ["r&b", "neo soul", "soul"], bucket: "rnb-soul" },
+  { keywords: ["hip hop", "hip-hop", "rap", "trap"], bucket: "hip-hop" },
+  { keywords: ["r&b", "rnb", "neo soul", "soul"], bucket: "rnb-soul" },
   { keywords: ["indie", "alternative", "bedroom pop"], bucket: "indie-alt" },
   { keywords: ["post-punk", "garage rock", "rock"], bucket: "rock" },
   { keywords: ["shoegaze", "dream pop", "slowcore"], bucket: "dream-pop-shoegaze" },
-  { keywords: ["electronic", "house", "techno", "ambient"], bucket: "electronic" },
+  { keywords: ["electronic", "house", "techno", "ambient", "edm"], bucket: "electronic" },
   { keywords: ["jazz"], bucket: "jazz" },
+  { keywords: ["pop"], bucket: "pop" },
+  { keywords: ["country"], bucket: "country" },
+  { keywords: ["metal", "hardcore"], bucket: "metal" },
+  { keywords: ["latin", "reggaeton"], bucket: "latin" },
 ];
 
-function broadBucketFromGenres(genres: string[]): string {
-  if (!genres.length) return "other";
-  const lowered = genres.map((g) => g.toLowerCase());
-  for (const rule of BROAD_BUCKET_RULES) {
-    for (const genre of lowered) {
+function broadBucketFromTags(tags: ArtistTag[]): string {
+  if (!tags.length) return "other";
+  for (const tag of tags) {
+    const low = tag.name.toLowerCase();
+    for (const rule of BROAD_BUCKET_RULES) {
       for (const kw of rule.keywords) {
-        if (genre.includes(kw)) return rule.bucket;
+        if (low.includes(kw)) return rule.bucket;
       }
     }
   }
   return "other";
-}
-
-/** Map follower count to 0–100 (deterministic log scale; no cohort stats needed). */
-export function followersToWeightScore(followers: number): number {
-  if (!Number.isFinite(followers) || followers < 0) return 50;
-  const t = Math.log10(followers + 1);
-  const maxT = 8;
-  const clamped = Math.min(1, Math.max(0, t / maxT));
-  return Math.round(clamped * 100);
-}
-
-function clamp01(n: number): number {
-  if (!Number.isFinite(n)) return 0;
-  return Math.min(1, Math.max(0, n));
 }
 
 function readString(v: unknown): string | null {
@@ -103,159 +94,65 @@ export function parseTopArtistsResponse(raw: unknown): SpotifyArtist[] {
   return out;
 }
 
-/** Pull safe fields from a full GET /artists/{id} body (or null if fetch failed). */
-export function parseArtistFull(raw: unknown): SpotifyArtistFull | null {
-  if (!raw || typeof raw !== "object") return null;
-  const o = raw as Record<string, unknown>;
-  const id = readString(o.id);
-  const name = readString(o.name);
-  if (!id || !name) return null;
-
-  const full: SpotifyArtistFull = { id, name };
-  const href = readString(o.href);
-  if (href) full.href = href;
-
-  const ext = o.external_urls;
-  if (ext && typeof ext === "object") {
-    const sp = readString((ext as Record<string, unknown>).spotify);
-    if (sp) full.external_urls = { spotify: sp };
-  }
-
-  if (Array.isArray(o.images)) {
-    full.images = o.images.filter(
-      (im): im is { url: string; height?: number | null; width?: number | null } =>
-        !!im && typeof im === "object" && typeof (im as { url?: unknown }).url === "string",
-    ) as SpotifyArtistFull["images"];
-  }
-
-  if (Array.isArray(o.genres)) {
-    full.genres = o.genres.filter((g): g is string => typeof g === "string");
-  }
-
-  const pop = readNumber(o.popularity);
-  if (pop !== null) full.popularity = pop;
-
-  const followers = o.followers;
-  if (followers && typeof followers === "object") {
-    const total = readNumber((followers as Record<string, unknown>).total);
-    if (total !== null) full.followers = { total };
-  }
-
-  return full;
-}
-
-function mergeSeedWithDetail(seed: SpotifyArtist, detail: SpotifyArtistFull | null): {
-  id: string;
-  name: string;
-  spotifyUrl: string | null;
-  imageUrl: string | null;
-  genres: string[];
-  followers: number | null;
-  popularity: number | null;
-} {
-  const spotifyUrl =
-    readString(detail?.external_urls?.spotify) ??
-    readString(seed.external_urls?.spotify) ??
-    null;
-
-  const imageUrl =
-    readString(detail?.images?.[0]?.url) ?? readString(seed.images?.[0]?.url) ?? null;
-
-  const fromDetail = detail?.genres?.length ? [...detail.genres] : [];
-  const fromSeed = Array.isArray(seed.genres) ? [...seed.genres] : [];
-  const genres = fromDetail.length > 0 ? fromDetail : fromSeed;
-
-  let followers: number | null = null;
-  const ft = detail?.followers?.total;
-  if (typeof ft === "number" && Number.isFinite(ft)) followers = ft;
-
-  let popularity: number | null = null;
-  const pop = detail?.popularity ?? seed.popularity;
-  if (typeof pop === "number" && Number.isFinite(pop)) popularity = pop;
-
-  const name = readString(detail?.name) ?? seed.name;
-  return { id: seed.id, name, spotifyUrl, imageUrl, genres, followers, popularity };
-}
-
-function completenessScore(row: {
-  genres: string[];
-  popularity: number | null;
-  followers: number | null;
-  imageUrl: string | null;
-}): number {
-  let s = 0;
-  if (row.genres.length > 0) s += 0.4;
-  if (row.popularity !== null) s += 0.3;
-  if (row.followers !== null) s += 0.2;
-  if (row.imageUrl !== null) s += 0.1;
-  return clamp01(s);
-}
-
-function weightFrom(row: { popularity: number | null; followers: number | null }): number {
-  if (row.popularity !== null) return row.popularity;
-  if (row.followers !== null) return followersToWeightScore(row.followers);
-  return 50;
-}
-
 function clusterKeyFor(
   broadBucket: string,
-  genres: string[],
-  primaryGenre: string | null,
+  tags: ArtistTag[],
+  primaryTag: string | null,
   artistId: string,
 ): string {
-  if (!genres.length) {
+  if (!tags.length) {
     const slot = stableHash(artistId, 0) % 4;
     return `fallback::${slot}`;
   }
   const tail =
-    primaryGenre && primaryGenre.trim().length > 0 ? primaryGenre.trim() : "unclassified";
+    primaryTag && primaryTag.trim().length > 0 ? primaryTag.trim().toLowerCase() : "unclassified";
   return `${broadBucket}::${tail}`;
 }
 
-function normalizeOne(seed: SpotifyArtist, detail: SpotifyArtistFull | null): NormalizedTasteArtist {
-  const merged = mergeSeedWithDetail(seed, detail);
-  const genres = merged.genres ?? [];
-  const primaryGenre = genres.length > 0 ? genres[0]! : null;
-  const broadBucket = broadBucketFromGenres(genres);
-  const clusterKey = clusterKeyFor(broadBucket, genres, primaryGenre, merged.id);
+function normalizeOne(
+  seed: SpotifyArtist,
+  tags: LastFmTag[],
+): NormalizedTasteArtist {
+  const spotifyUrl = readString(seed.external_urls?.spotify) ?? null;
+  const imageUrl = readString(seed.images?.[0]?.url) ?? null;
+
+  const sortedTags: ArtistTag[] = [...tags].sort((a, b) => b.count - a.count);
+  const primaryTag = sortedTags.length > 0 ? sortedTags[0]!.name : null;
+  const broadBucket = broadBucketFromTags(sortedTags);
+  const clusterKey = clusterKeyFor(broadBucket, sortedTags, primaryTag, seed.id);
 
   return {
-    id: merged.id,
-    name: merged.name,
-    spotifyUrl: merged.spotifyUrl,
-    imageUrl: merged.imageUrl,
-    genres,
-    followers: merged.followers,
-    popularity: merged.popularity,
-    primaryGenre,
+    id: seed.id,
+    name: seed.name,
+    spotifyUrl,
+    imageUrl,
+    tags: sortedTags,
+    primaryTag,
     broadBucket,
     clusterKey,
-    weight: weightFrom(merged),
-    completenessScore: completenessScore(merged),
   };
 }
 
 function buildSummary(artists: NormalizedTasteArtist[], enrichedCount: number): TasteMapEnrichmentSummary {
   const bucketCounts: Record<string, number> = {};
-  let artistsWithGenres = 0;
+  let artistsWithTags = 0;
   let artistsUsingFallbackCluster = 0;
 
   for (const a of artists) {
     bucketCounts[a.broadBucket] = (bucketCounts[a.broadBucket] ?? 0) + 1;
-    if (a.genres.length > 0) artistsWithGenres += 1;
+    if (a.tags.length > 0) artistsWithTags += 1;
     if (a.clusterKey.startsWith("fallback::")) artistsUsingFallbackCluster += 1;
   }
 
   return {
     totalArtists: artists.length,
     enrichedArtists: enrichedCount,
-    artistsWithGenres,
+    artistsWithTags,
     artistsUsingFallbackCluster,
     bucketCounts,
   };
 }
 
-/** Limits parallel GET /artists/{id} calls (rate limits + fewer concurrent 401 retries). */
 const ENRICH_CONCURRENCY = 5;
 
 async function mapWithConcurrency<T, R>(
@@ -280,39 +177,34 @@ async function mapWithConcurrency<T, R>(
 }
 
 /**
- * Enrich seeds with GET /artists/{id} (caller supplies fetch — keeps tests simple).
- * Preserves input order. Never throws on bad rows.
+ * Enrich Spotify top artists with Last.fm tags.
+ * Caller supplies the tag-fetch function so tests can stub it.
  */
 export async function runArtistEnrichmentPipeline(
   topArtistsPayload: unknown,
-  fetchArtistById: (id: string) => Promise<unknown>,
+  fetchTags: (artistName: string) => Promise<LastFmTag[]>,
 ): Promise<{ artists: NormalizedTasteArtist[]; summary: TasteMapEnrichmentSummary }> {
   const seeds = parseTopArtistsResponse(topArtistsPayload);
   if (seeds.length === 0) {
-    return {
-      artists: [],
-      summary: buildSummary([], 0),
-    };
+    return { artists: [], summary: buildSummary([], 0) };
   }
 
   const results = await mapWithConcurrency(seeds, ENRICH_CONCURRENCY, async (seed) => {
-    let raw: unknown;
+    let tags: LastFmTag[];
     try {
-      raw = await fetchArtistById(seed.id);
+      tags = await fetchTags(seed.name);
     } catch {
-      raw = null;
+      tags = [];
     }
-    const detail = parseArtistFull(raw);
-    const enrichOk = detail !== null;
-    return { seed, detail, enrichOk };
+    return { seed, tags, enrichOk: tags.length > 0 };
   });
 
   let enrichedCount = 0;
   const artists: NormalizedTasteArtist[] = [];
 
-  for (const { seed, detail, enrichOk } of results) {
+  for (const { seed, tags, enrichOk } of results) {
     if (enrichOk) enrichedCount += 1;
-    artists.push(normalizeOne(seed, detail));
+    artists.push(normalizeOne(seed, tags));
   }
 
   return { artists, summary: buildSummary(artists, enrichedCount) };
