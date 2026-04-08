@@ -46,6 +46,32 @@ function writeTokens(cookieStore: Awaited<ReturnType<typeof cookies>>, data: Tok
 }
 
 /**
+ * One refresh at a time. Parallel API calls were each calling refresh on 401 / near-expiry,
+ * racing on the same refresh_token and causing many GET /artists/{id} requests to fail.
+ */
+let refreshInFlight: Promise<boolean> | null = null;
+
+async function refreshSessionOnce(): Promise<boolean> {
+  if (refreshInFlight) return refreshInFlight;
+
+  refreshInFlight = (async (): Promise<boolean> => {
+    try {
+      const cookieStore = await cookies();
+      const refresh = cookieStore.get(COOKIE.REFRESH)?.value;
+      if (!refresh) return false;
+      const data = await refreshTokens(refresh);
+      if (!data) return false;
+      writeTokens(cookieStore, data);
+      return true;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
+}
+
+/**
  * Returns a valid access token, refreshing via refresh_token if needed.
  * Returns null if the user is not logged in or refresh failed.
  */
@@ -62,10 +88,10 @@ export async function getValidAccessToken(): Promise<string | null> {
   if (!needsRefresh && access) return access;
   if (!refresh) return null;
 
-  const data = await refreshTokens(refresh);
-  if (!data) return null;
-  writeTokens(cookieStore, data);
-  return data.access_token;
+  const ok = await refreshSessionOnce();
+  if (!ok) return null;
+  const again = await cookies();
+  return again.get(COOKIE.ACCESS)?.value ?? null;
 }
 
 /**
@@ -88,18 +114,16 @@ export async function spotifyGet<T>(path: string): Promise<{ ok: true; data: T }
     cache: "no-store",
   });
   if (res.status === 401) {
-    const cookieStore = await cookies();
-    const refresh = cookieStore.get(COOKIE.REFRESH)?.value;
-    if (!refresh) {
+    const ok = await refreshSessionOnce();
+    if (!ok) {
       return { ok: false, status: 401, body: "Session expired" };
     }
-    const data = await refreshTokens(refresh);
-    if (!data) {
+    const nextToken = await getValidAccessToken();
+    if (!nextToken) {
       return { ok: false, status: 401, body: "Session expired" };
     }
-    writeTokens(cookieStore, data);
     const retry = await fetch(url, {
-      headers: { Authorization: `Bearer ${data.access_token}` },
+      headers: { Authorization: `Bearer ${nextToken}` },
       cache: "no-store",
     });
     if (!retry.ok) {

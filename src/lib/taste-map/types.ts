@@ -20,3 +20,31 @@ export type TasteMapEdge = {
   toId: string;
   weight: number;
 };
+
+/**
+ * One row after parsing top artists, merging GET /artists/{id}, and bucketing.
+ * Safe for visualization and clustering (no ML on audio).
+ */
+export type NormalizedTasteArtist = {
+  id: string;
+  name: string;
+  spotifyUrl: string | null;
+  imageUrl: string | null;
+  genres: string[];
+  followers: number | null;
+  popularity: number | null;
+  primaryGenre: string | null;
+  broadBucket: string;
+  /** Genre bucket + primary genre, or `fallback::0`…`fallback::3` when genres are missing (use for alternate UI styling). */
+  clusterKey: string;
+  weight: number;
+  completenessScore: number;
+};
+
+export type TasteMapEnrichmentSummary = {
+  totalArtists: number;
+  enrichedArtists: number;
+  artistsWithGenres: number;
+  artistsUsingFallbackCluster: number;
+  bucketCounts: Record<string, number>;
+};

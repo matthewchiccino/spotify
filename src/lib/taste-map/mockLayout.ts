@@ -25,10 +25,10 @@ const CLUSTER_COUNT = 4;
  * Think of these like 4 planets in space 🌍
  */
 const CLUSTER_CENTERS: readonly [number, number, number][] = [
-  [11, 3, 4],
-  [-10, 5, -3],
-  [2, -11, 6],
-  [-5, -2, -12],
+  [0, 3, 4],  // red
+  [0, 5, -3],  // blue
+  [0, -6, 6],  // green
+  [0, -2, -6],  // yellow
 ];
 
 /**
